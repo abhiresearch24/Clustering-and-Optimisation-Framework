@@ -168,3 +168,7 @@ outputs/pareto_front.csv
 ```bash
 pytest
 ```
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).
