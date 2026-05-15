@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clustering-optimization-framework"
+version = "0.1.0"
+description = "Clustering and multi-objective optimisation framework for particle collection efficiency analysis."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Project Authors" }]
+dependencies = [
+    "deap>=1.4",
+    "lightgbm>=4.3",
+    "matplotlib>=3.8",
+    "numpy>=1.26",
+    "openpyxl>=3.1",
+    "pandas>=2.2",
+    "plotly>=5.20",
+    "pymoo>=0.6",
+    "scikit-learn>=1.4",
+    "scipy>=1.12",
+    "seaborn>=0.13",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.4"]
+notebooks = ["ipykernel>=6.29", "jupyter>=1.0"]
+
+[project.scripts]
+clustering-optimization = "clustering_optimization_framework.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
