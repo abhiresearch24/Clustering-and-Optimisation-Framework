@@ -21,6 +21,16 @@ def rename_columns(df: pd.DataFrame, mapping: Mapping[str, str]) -> pd.DataFrame
     return df.rename(columns=dict(mapping)).copy()
 
 
+def standardize_columns(df: pd.DataFrame, aliases: Mapping[str, str]) -> pd.DataFrame:
+    """Rename known column aliases to canonical names, keeping existing canonical columns."""
+    mapping = {
+        alias: canonical
+        for alias, canonical in aliases.items()
+        if alias in df.columns and canonical not in df.columns
+    }
+    return rename_columns(df, mapping)
+
+
 def save_dataframe(df: pd.DataFrame, path: str | Path, index: bool = False) -> Path:
     """Save a DataFrame as CSV or Excel based on the file suffix."""
     output_path = Path(path)
