@@ -8,42 +8,64 @@ The present implementation is configured for particle collection data. However, 
 
 In the intended workflow, trained machine-learning models are first used to predict responses for a larger candidate dataset. This predicted dataset acts as a surrogate dataset for clustering. The best cluster from this surrogate dataset is then used to derive optimisation bounds.
 
+### Uncertainty-aware and robust optimisation
+
+A surrogate-optimal design can look good for the wrong reasons. The surrogate may be wrong there (model uncertainty), or a small drift in the operating conditions may move it off its optimum (operating uncertainty). The robust study in `scripts/robust/` handles both kinds of uncertainty:
+
+1. **Surrogates with uncertainty** (`milestone1.py`). LightGBM and HistGradientBoosting bootstrap ensembles, a Gaussian process and a neural-network ensemble are fitted for collision efficiency `eta_c` and rebound fraction `R_f`. Whole operating points (`D`, `v_f`, `V`) are held out together. On those held-out points, the script checks whether each model's predicted spread actually tracks its errors, using rank correlation, binned calibration and error-retention curves.
+2. **Calibrated variance model.** Each surrogate's raw ensemble spread is calibrated on grouped out-of-fold predictions. The calibrated model std is `scale * ensemble std`, plus a constant noise floor.
+3. **Optimisation strategies compared** (`optimise.py`). For each particle size `d_p`, NSGA-II searches `D`, `v_f`, `V` and the surface charge `q_tilde = Q_p / d_p^2`, maximising `eta_c` and minimising `R_f` under each strategy:
+
+   | Method | Objective scored for each candidate | Accounts for |
+   |---|---|---|
+   | **A, deterministic** | Ensemble mean at the nominal design | Nothing (baseline) |
+   | **B, model-aware** | Mean ∓ λ · calibrated model std | Model uncertainty |
+   | **C, robust** (drift *a* = 1, 5, 10 %) | Mean over *K* perturbed copies (`V`, `v_f`, `q_tilde` drifting by ±*a*) ∓ λ · √(model variance + operating variance) | Model and operating uncertainty |
+
+   λ = 1.645 makes the objective a 5 % worst-case quantile. In C, the nominal `V` and `v_f` ranges are shrunk by the drift level, so that drift never pushes a design outside the data and clipping cannot make a boundary design look falsely stable. The NN ensemble drives every method. A LightGBM ensemble re-runs method A (`A-LGBM`) as a cross-check.
+4. **Fair comparison.** Every method's final designs are re-scored by the same surrogate, with fresh perturbation draws at 0, 1, 5 and 10 % drift. They are compared on worst-case hypervolume, on the compromise design closest to the ideal point, and on win/tie/loss counts against A (0.5 % tie margin). `summarise.py` reports the price of robustness (nominal performance given up) against its benefit (worst-case performance gained).
+5. **Follow-up checks** (`checks.py`):
+   - `fairness`: runs A inside C's shrunk range, to separate C's objective from its range restriction.
+   - `convergence`: compares 400 generations against 150.
+   - `lambda`: tests sensitivity to λ ∈ {0, 0.5, 1, 1.645, 2}.
+
 ## Project Structure
 
 ```text
 .
-|-- main.py
+|-- main.py                     # Core pipeline: surrogates -> clustering -> bounds -> NSGA-II
 |-- data/
-|   |-- raw/          # Put input CSV/XLSX files here
+|   |-- raw/                    # Input CSV/XLSX files
+|   |-- reference/              # Fixed tables used by the paper scripts (e.g. optima_table_s4.csv)
 |   |-- interim/
 |   `-- processed/
-|-- notebooks/        # Original notebook kept for reference
-|-- outputs/          # Generated CSV files and plots
-|-- src/
-|   `-- clustering_optimization_framework/
-|       |-- pipeline.py
-|       |-- data.py
-|       |-- modeling.py
-|       |-- clustering.py
-|       |-- optimization.py
-|       |-- visualization.py
-|       `-- config.py
+|-- scripts/                    # One folder per study; each script has --help
+|   |-- benchmarks/run_benchmarks.py   # Clustering-guided starts on standard test problems
+|   |-- robust/
+|   |   |-- milestone1.py       # Surrogate ensembles and their uncertainty
+|   |   |-- optimise.py         # Deterministic (A), model-aware (B), robust (C) NSGA-II
+|   |   |-- checks.py           # Fairness, convergence and lambda follow-up checks
+|   |   `-- summarise.py        # Summary tables of optimise.py and checks.py
+|   `-- shap/
+|       |-- regimes.py          # Shared regime definitions and TreeSHAP helper
+|       |-- optima_shap.py      # Local SHAP of the Table S4 optima, averaged by regime
+|       `-- regime_waterfalls.py
+|-- notebooks/                  # Original notebooks kept for reference
+|-- outputs/                    # Generated CSV files, plots and cached models
+|-- src/clustering_optimization_framework/
+|   |-- config.py               # Paths and column names
+|   |-- runtime.py              # Thread limits, logging, torch device selection
+|   |-- data.py, modeling.py, clustering.py, optimization.py, pipeline.py
+|   |-- benchmark.py            # Surrogate cross-validation and Optuna tuning
+|   |-- benchmark_suite.py      # Test-problem benchmark used by scripts/benchmarks
+|   |-- experiments.py          # Multi-seed ablation, hypervolume / IGD+
+|   |-- uncertainty.py          # Ensembles, GP, NN with predictive uncertainty
+|   |-- robust_optimization.py  # Robust NSGA-II, assessment, hypervolume tables
+|   |-- interpretation.py, visualization.py
 |-- tests/
+|-- trash/                      # Retired scripts (git-ignored), kept for reference only
 |-- requirements.txt
-|-- pyproject.toml
-`-- .gitignore
-```
-
-## Installation
-
-Run these commands from the project folder:
-
-```bash
-cd F:\Clustering_and_optimisation\Clustering-and-Optimisation-Framework
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-pip install -e .
+`-- pyproject.toml
 ```
 
 ## How To Run
@@ -110,11 +132,68 @@ This automatically:
 4. runs NSGA-II optimization
 5. saves Pareto results
 
-To run optimization using your own bounds JSON:
+To run optimization using your own bounds JSON (physical units):
 
 ```bash
 python main.py --run-optimization --bounds configs/optimization_bounds.json
 ```
+
+Bounds JSON files exported by earlier versions held *scaled* values and are rejected; re-export them.
+
+To constrain solutions to the selected cluster itself instead of its min/max box:
+
+```bash
+python main.py --run-optimization --bounds-mode membership
+```
+
+## Reproducing the paper analyses
+
+```bash
+python main.py \
+    --data data/raw/Unsupervised_ML_Datasets.xlsx \
+    --training-data data/raw/unsupervised_learning_true_data_1.csv \
+    --benchmark-models --shap --cluster-diagnostics \
+    --run-optimization --ablation --seeds 10 --plots
+```
+
+| Flag | What it produces |
+|---|---|
+| `--benchmark-models` | Repeated 5-fold CV (3 repeats) of LightGBM vs RF, extra trees, hist. GB, GPR, MLP, SVR, k-NN, polynomial ridge: `benchmark_cv_summary.csv`, out-of-fold parity plots |
+| `--tune-trials N` | Optuna TPE re-tuning of LightGBM under CV: `tuned_params.json`, `tuning_trials_*.csv` |
+| `--shap` | TreeSHAP importance and beeswarm/dependence plots for every surrogate |
+| `--cluster-diagnostics` | Inertia, silhouette, Davies-Bouldin, Calinski-Harabasz for k = 2..10, and bootstrap ARI stability for the chosen k |
+| `--ablation` | Full domain (with and without physics constraints) vs cluster box vs cluster membership, over `--seeds` seeds: hypervolume, IGD+, convergence speed, extrapolation rate, Mann-Whitney tests |
+
+Every run writes `run_config.json` with the arguments, data paths and package versions.
+
+## Optimisation formulation
+
+- Decision variables are in physical units. Each surrogate applies the scaler it was trained with.
+- `N` is fixed by `d_p` (one particle count per size class), so it is interpolated from `d_p`, not optimised.
+- `Q_p` must stay inside the charge range observed for the current `d_p`
+  (inequality constraints, see `CONDITIONAL_BOUND_FEATURES` in `config.py`).
+- Objectives are the raw surrogate predictions (maximise `eta_c`, minimise `R_f`), so values are comparable across generations.
+- Clustering uses inputs and predicted responses by default (`--cluster-features inputs` for inputs only).
+- `extrapolation_rate` in the ablation is the share of Pareto solutions farther from their nearest training sample than 95% of training samples are from theirs: a proxy for where the surrogate is untrustworthy.
+
+## Studies in `scripts/`
+
+```bash
+# Benchmark of clustering-guided starts on ZDT/DTLZ/MW/... problems
+python scripts/benchmarks/run_benchmarks.py --seeds 10 --plots
+
+# Robust optimisation study (run in this order; --quick for a smoke test)
+python scripts/robust/milestone1.py
+python scripts/robust/optimise.py          # caches surrogates in outputs/robust/models
+python scripts/robust/checks.py fairness   # also: convergence, lambda
+python scripts/robust/summarise.py         # or: summarise.py optimisation | checks
+
+# SHAP of the Table S4 optima (needs data/reference/optima_table_s4.csv)
+python scripts/shap/optima_shap.py         # trains and saves outputs/shap/models/lightgbm_7inputs.joblib
+python scripts/shap/regime_waterfalls.py --accept-surrogate-mismatch
+```
+
+The robust scripts take `--device auto|cpu|cuda` (default `auto`: CUDA when available).
 
 ## What `main.py` Does
 
@@ -145,29 +224,13 @@ outputs/all_pareto_solutions.csv
 outputs/pareto_front.csv
 ```
 
-## Module Roles
-
-`main.py` is the file you run.
-
-`pipeline.py` controls the full workflow.
-
-`data.py` loads and saves CSV/Excel files.
-
-`modeling.py` trains collision, rebound, and collection-efficiency models.
-
-`clustering.py` runs KMeans and creates constraint ranges.
-
-`optimization.py` contains the NSGA-II optimisation helper.
-
-`visualization.py` contains plotting helpers.
-
-`config.py` stores common paths and column names.
-
 ## Development
 
 ```bash
 pytest
 ```
+
+Tests run on synthetic data (`tests/synthetic.py`) with the same schema and couplings as the real dataset.
 
 ## License
 

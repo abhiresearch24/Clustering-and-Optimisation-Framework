@@ -10,20 +10,23 @@ readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Project Authors" }]
 dependencies = [
-    "deap>=1.4",
+    "joblib>=1.3",
     "lightgbm>=4.3",
     "matplotlib>=3.8",
     "numpy>=1.26",
     "openpyxl>=3.1",
+    "optuna>=3.6",
     "pandas>=2.2",
-    "plotly>=5.20",
-    "pymoo>=0.6",
+    "pymoo>=0.6.1",
     "scikit-learn>=1.4",
     "scipy>=1.12",
     "seaborn>=0.13",
+    "shap>=0.45",
 ]
 
 [project.optional-dependencies]
+# NN ensembles of the robust-optimisation study (uncertainty.NeuralEnsemble).
+robust = ["torch>=2.1"]
 dev = ["pytest>=8.0", "ruff>=0.4"]
 notebooks = ["ipykernel>=6.29", "jupyter>=1.0"]
 
@@ -35,6 +38,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src", "tests"]
 
 [tool.ruff]
 line-length = 100

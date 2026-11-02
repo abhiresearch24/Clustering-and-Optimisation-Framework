@@ -7,8 +7,10 @@ import lightgbm as lgb
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.metrics import mean_absolute_error, mean_squared_error
-from sklearn.model_selection import train_test_split
+from sklearn.base import clone
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.model_selection import RepeatedKFold, train_test_split
+from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from .config import DEFAULT_TARGET_COLUMNS, TARGET_COLLECTION, TARGET_COLLISION, TARGET_REBOUND
@@ -158,6 +160,19 @@ def train_collection_model(data: pd.DataFrame) -> ModelBundle:
     return train_lightgbm_regressor(data, TARGET_COLLECTION, COLLECTION_PARAMS, test_size=0.2)
 
 
+PARAMS_BY_TARGET = {
+    TARGET_COLLISION: COLLISION_PARAMS,
+    TARGET_REBOUND: REBOUND_PARAMS,
+    TARGET_COLLECTION: COLLECTION_PARAMS,
+}
+
+TEST_SIZE_BY_TARGET = {
+    TARGET_COLLISION: 0.3,
+    TARGET_REBOUND: 0.2,
+    TARGET_COLLECTION: 0.2,
+}
+
+
 def predict_with_model_bundle(bundle: ModelBundle, data: pd.DataFrame) -> pd.Series:
     """Predict a target for new candidate data using a trained model bundle."""
     missing_features = [column for column in bundle.feature_names if column not in data.columns]
@@ -170,6 +185,45 @@ def predict_with_model_bundle(bundle: ModelBundle, data: pd.DataFrame) -> pd.Ser
     features_scaled = bundle.scaler.transform(features)
     predictions = bundle.model.predict(features_scaled)
     return pd.Series(predictions, index=data.index, name=bundle.target_name)
+
+
+def predict_array(bundle: ModelBundle, x: np.ndarray, feature_names: Iterable[str]) -> np.ndarray:
+    """Predict from a raw (physical-unit) array whose columns are named by *feature_names*.
+
+    The bundle's own scaler is always applied, so callers never pass pre-scaled values.
+    """
+    frame = pd.DataFrame(np.atleast_2d(x), columns=list(feature_names))
+    return predict_with_model_bundle(bundle, frame).to_numpy()
+
+
+def cross_validate_regressor(
+    estimator,
+    data: pd.DataFrame,
+    target: str,
+    n_splits: int = 5,
+    n_repeats: int = 3,
+    random_state: int = 82,
+) -> pd.DataFrame:
+    """Repeated k-fold CV with the scaler fitted inside each fold. Returns one row per fold."""
+    x, y = split_features_target(data, target)
+    folds = RepeatedKFold(n_splits=n_splits, n_repeats=n_repeats, random_state=random_state)
+    rows = []
+
+    for fold, (train_idx, test_idx) in enumerate(folds.split(x)):
+        pipeline = make_pipeline(StandardScaler(), clone(estimator))
+        pipeline.fit(x.iloc[train_idx], y.iloc[train_idx])
+        y_true = y.iloc[test_idx]
+        y_pred = pipeline.predict(x.iloc[test_idx])
+        rows.append(
+            {
+                "fold": fold,
+                "r2": float(r2_score(y_true, y_pred)),
+                "rmse": float(np.sqrt(mean_squared_error(y_true, y_pred))),
+                "mae": float(mean_absolute_error(y_true, y_pred)),
+            }
+        )
+
+    return pd.DataFrame(rows)
 
 
 def plot_actual_vs_predicted(model, x_train, y_train, x_test, y_test):
